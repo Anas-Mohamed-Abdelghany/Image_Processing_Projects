@@ -225,7 +225,7 @@ namespace FeatureDetection {
         for (int y = 0; y < h; ++y) {
             for (int x = 0; x < w; ++x) {
                 //         | -1  0  1 |         | -1 -2 -1 |
-                // Gx = 1/8| -2  0  2 |   Gy = 1/8|  0  0  0 |
+                // Gx = 1/8| -2  0  2 | Gy = 1/8|  0  0  0 |
                 //         | -1  0  1 |         |  1  2  1 |
                 // (1/8 scaling keeps gradient magnitudes well-conditioned)
                 const int tl = sampleReplicate(rows, x - 1, y - 1, w, h);
