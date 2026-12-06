@@ -7,7 +7,6 @@
 #include <limits>
 #include <string>
 #include <vector>
-#include <opencv2/imgproc.hpp>
 
 // =========================================================
 // PERSON 2: Spectral (> 2 modes) & Local Thresholding
@@ -168,23 +167,71 @@ namespace AdaptiveSpectralThresholding {
             gray = grayscaleImage;
         }
 
-        // Adaptive thresholding requires an odd window that fits the image.
+        const int rows = gray.rows;
+        const int cols = gray.cols;
+
+        // Window must be odd and not larger than the image.
         int blockSize = std::max(3, settings.localBlockSize);
         if (blockSize % 2 == 0) ++blockSize;
-        const int maxBlock = (std::min(gray.rows, gray.cols) % 2 == 0)
-                                 ? std::min(gray.rows, gray.cols) - 1
-                                 : std::min(gray.rows, gray.cols);
+        const int maxBlock = (std::min(rows, cols) % 2 == 0)
+                                 ? std::min(rows, cols) - 1
+                                 : std::min(rows, cols);
         blockSize = std::min(blockSize, std::max(3, maxBlock));
+        const int half = blockSize / 2;
 
-        cv::Mat mask;
-        cv::adaptiveThreshold(gray, mask, 255, cv::ADAPTIVE_THRESH_GAUSSIAN_C,
-                              cv::THRESH_BINARY, blockSize, settings.localOffsetC);
+        // ---- 1. Integral image (summed-area table), built by hand ----
+        // integral[(y+1)*(cols+1) + (x+1)] = sum of all pixels in [0..y] x [0..x]
+        // The extra zero row/column lets every window sum use the same formula.
+        const int stride = cols + 1;
+        std::vector<long long> integral(static_cast<size_t>(rows + 1) * stride, 0);
+        for (int y = 0; y < rows; ++y) {
+            const uchar *row = gray.ptr<uchar>(y);
+            long long rowSum = 0;
+            for (int x = 0; x < cols; ++x) {
+                rowSum += row[x];
+                integral[static_cast<size_t>(y + 1) * stride + (x + 1)] =
+                    integral[static_cast<size_t>(y) * stride + (x + 1)] + rowSum;
+            }
+        }
+
+        // ---- 2. Per-pixel threshold = local mean - C, in O(1) per pixel ----
+        cv::Mat mask(rows, cols, CV_8UC1);
+        long long foreground = 0;
+        for (int y = 0; y < rows; ++y) {
+            const uchar *src = gray.ptr<uchar>(y);
+            uchar *dst = mask.ptr<uchar>(y);
+
+            // Window is clipped at the image borders.
+            const int y1 = std::max(y - half, 0);
+            const int y2 = std::min(y + half, rows - 1);
+
+            for (int x = 0; x < cols; ++x) {
+                const int x1 = std::max(x - half, 0);
+                const int x2 = std::min(x + half, cols - 1);
+
+                const long long sum =
+                    integral[static_cast<size_t>(y2 + 1) * stride + (x2 + 1)]
+                  - integral[static_cast<size_t>(y1) * stride + (x2 + 1)]
+                  - integral[static_cast<size_t>(y2 + 1) * stride + x1]
+                  + integral[static_cast<size_t>(y1) * stride + x1];
+                const int count = (y2 - y1 + 1) * (x2 - x1 + 1);
+                const double localMean = static_cast<double>(sum) / count;
+
+                // Pixel is foreground if it is brighter than (local mean - C)
+                if (src[x] > localMean - settings.localOffsetC) {
+                    dst[x] = 255;
+                    ++foreground;
+                } else {
+                    dst[x] = 0;
+                }
+            }
+        }
 
         char buffer[160];
         std::snprintf(buffer, sizeof(buffer),
-                      "Window = %dx%d  |  offset C = %.1f  |  foreground % = %.2f",
+                      "Window = %dx%d  |  offset C = %.1f  |  foreground %% = %.2f",
                       blockSize, blockSize, settings.localOffsetC,
-                      100.0 * static_cast<double>(cv::countNonZero(mask)) /
+                      100.0 * static_cast<double>(foreground) /
                           static_cast<double>(gray.total()));
 
         res.outputImage = mask;
