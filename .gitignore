@@ -81,3 +81,5 @@ Desktop.ini
 *.tmp
 core
 core.*
+
+gt_db/
