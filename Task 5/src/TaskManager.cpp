@@ -1,8 +1,5 @@
 #include "TaskManager.h"
 
-#include <opencv2/imgcodecs.hpp>
-#include <opencv2/imgproc.hpp>
-
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -28,38 +25,19 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace {
 
-QPixmap matToPixmap(const cv::Mat& source) {
+QPixmap imageToPixmap(const fr::Image& source) {
     if (source.empty()) return QPixmap();
-
-    cv::Mat image = source;
-    if (image.depth() != CV_8U) {
-        cv::Mat tmp;
-        double minValue = 0.0;
-        double maxValue = 0.0;
-        cv::minMaxLoc(image.reshape(1), &minValue, &maxValue);
-        const double scale = maxValue > 0.0 ? 255.0 / maxValue : 1.0;
-        image.convertTo(tmp, CV_8U, scale);
-        image = tmp;
-    }
-
-    cv::Mat rgb;
-    if (image.channels() == 1) {
-        cv::cvtColor(image, rgb, cv::COLOR_GRAY2RGB);
-    } else if (image.channels() == 3) {
-        cv::cvtColor(image, rgb, cv::COLOR_BGR2RGB);
-    } else if (image.channels() == 4) {
-        cv::cvtColor(image, rgb, cv::COLOR_BGRA2RGB);
-    } else {
-        return QPixmap();
-    }
-    if (!rgb.isContinuous()) rgb = rgb.clone();
-
-    QImage view(rgb.data, rgb.cols, rgb.rows, static_cast<int>(rgb.step),
-                QImage::Format_RGB888);
+    const QImage view(source.pixels.data(), source.width, source.height,
+                      source.width * 3, QImage::Format_RGB888);
     return QPixmap::fromImage(view.copy());
+}
+
+QPixmap grayToPixmap(const fr::GrayImage& source) {
+    return imageToPixmap(fr::toRgb(source));
 }
 
 QString toQString(const std::string& text) {
@@ -513,15 +491,21 @@ QWidget* TaskManager::createDatasetPage() {
         optionsRow->addLayout(block);
     };
 
-    m_trainPerSubject = new QSpinBox(optionsCard);
-    m_trainPerSubject->setRange(1, 50);
-    m_trainPerSubject->setValue(m_config.trainPerSubject);
-    addField("Train images / subject", m_trainPerSubject);
+    m_trainPercent = new QSpinBox(optionsCard);
+    m_trainPercent->setRange(5, 95);
+    m_trainPercent->setSingleStep(5);
+    m_trainPercent->setSuffix(" %");
+    m_trainPercent->setValue(m_config.trainPercent);
+    m_trainPercent->setToolTip(
+        "Share of every subject's images used for training. The rest go to the test set.");
+    addField("Training share / subject", m_trainPercent);
 
     m_impostors = new QSpinBox(optionsCard);
-    m_impostors->setRange(0, 100);
+    m_impostors->setRange(1, 100);
     m_impostors->setValue(std::max(2, m_config.impostorSubjects));
-    m_impostors->setToolTip("Held-out subjects used as unknown faces for the ROC curve.");
+    m_impostors->setToolTip(
+        "Subjects held out of PCA training and used as unknown faces. Needed for a "
+        "real ROC curve: with 0 impostors the test set has no negatives.");
     addField("Impostor subjects", m_impostors);
 
     m_imageSize = new QSpinBox(optionsCard);
@@ -647,10 +631,17 @@ QWidget* TaskManager::createPcaPage() {
     m_componentCount->setFixedWidth(110);
     auto* train = new QPushButton("Train PCA", controls);
     train->setObjectName("primary");
+    m_detectTrainingFaces = new QCheckBox("Detect faces first", controls);
+    m_detectTrainingFaces->setToolTip(
+        "Run the same face detection + crop on the training images that the "
+        "Evaluation page runs on the test images. Both stages must use the same "
+        "framing, otherwise PCA compares misaligned faces.");
     row->addWidget(caption);
     row->addWidget(m_componentCount);
     row->addSpacing(6);
     row->addWidget(train);
+    row->addSpacing(6);
+    row->addWidget(m_detectTrainingFaces);
     row->addStretch();
     m_pcaInfo = new QLabel("PCA model is not trained.", controls);
     m_pcaInfo->setObjectName("muted");
@@ -713,6 +704,9 @@ QWidget* TaskManager::createEvaluationPage() {
     QFrame* toolbar = makeCard(page, &toolbarLayout);
     auto* row = new QHBoxLayout();
     m_useDetectionInEval = new QCheckBox("Run face detection on each test image", toolbar);
+    m_useDetectionInEval->setToolTip(
+        "Crops every test image to the detected face. The Eigenfaces page uses the "
+        "same setting for training, so both stages stay aligned.");
     auto* run = new QPushButton("Run evaluation", toolbar);
     run->setObjectName("primary");
     row->addWidget(m_useDetectionInEval);
@@ -720,6 +714,12 @@ QWidget* TaskManager::createEvaluationPage() {
     row->addWidget(run);
     toolbarLayout->addLayout(row);
     layout->addWidget(toolbar);
+
+    // One shared setting: keep train-time and test-time detection in lockstep.
+    connect(m_detectTrainingFaces, &QCheckBox::toggled, m_useDetectionInEval,
+            &QCheckBox::setChecked);
+    connect(m_useDetectionInEval, &QCheckBox::toggled, m_detectTrainingFaces,
+            &QCheckBox::setChecked);
 
     auto* stats = new QHBoxLayout();
     stats->setSpacing(12);
@@ -776,9 +776,9 @@ void TaskManager::clearLayout(QLayout* layout) {
     }
 }
 
-void TaskManager::showImage(QLabel* label, const cv::Mat& image, int maxSide) {
+void TaskManager::showImage(QLabel* label, const fr::Image& image, int maxSide) {
     if (!label) return;
-    const QPixmap pixmap = matToPixmap(image);
+    const QPixmap pixmap = imageToPixmap(image);
     if (pixmap.isNull()) {
         label->setText("No image.");
         return;
@@ -812,7 +812,7 @@ void TaskManager::loadDataset() {
 
     m_config.width = m_imageSize->value();
     m_config.height = m_imageSize->value();
-    m_config.trainPerSubject = m_trainPerSubject->value();
+    m_config.trainPercent = m_trainPercent->value();
     m_config.impostorSubjects = m_impostors->value();
     m_config.equalizeHistogram = true;
 
@@ -888,7 +888,7 @@ void TaskManager::refreshDatasetPreview() {
 
         auto* preview = new QLabel(cell);
         preview->setAlignment(Qt::AlignCenter);
-        const QPixmap pixmap = matToPixmap(m_dataset.trainImages[i]);
+        const QPixmap pixmap = grayToPixmap(m_dataset.trainImages[i]);
         preview->setPixmap(pixmap.scaled(96, 96, Qt::KeepAspectRatio,
                                          Qt::SmoothTransformation));
 
@@ -917,19 +917,19 @@ void TaskManager::openImage() {
         "Images (*.png *.jpg *.jpeg *.bmp *.pgm *.ppm *.tif *.tiff *.webp)");
     if (file.isEmpty()) return;
 
-    cv::Mat image = cv::imread(file.toStdString(), cv::IMREAD_COLOR);
+    fr::Image image = fr::loadImage(file.toStdString());
     if (image.empty()) {
         QMessageBox::warning(this, "Image", "Could not read this image.");
         return;
     }
     m_currentImage = image;
-    m_currentDetectionCanvas = cv::Mat();
+    m_currentDetectionCanvas = fr::Image();
     m_lastDetection = fr::DetectionResult();
     m_recognitionResult->clear();
     m_detectionInfo->setText(QString("Loaded %1  (%2 x %3). No detection yet.")
                                  .arg(QFileInfo(file).fileName())
-                                 .arg(image.cols)
-                                 .arg(image.rows));
+                                 .arg(image.width)
+                                 .arg(image.height));
     showImage(m_detectionView, m_currentImage, 640);
     log("Loaded image: " + file);
 }
@@ -947,12 +947,8 @@ void TaskManager::runDetection() {
         }
     }
 
-    cv::Mat input = m_currentImage;
-    if (m_detectionGray->isChecked()) {
-        cv::Mat gray;
-        cv::cvtColor(input, gray, cv::COLOR_BGR2GRAY);
-        input = gray;
-    }
+    fr::Image input = m_currentImage;
+    if (m_detectionGray->isChecked()) input = fr::toRgb(fr::toGray(input));
 
     const int size = m_dataset.width > 0 ? m_dataset.width : m_imageSize->value();
     m_lastDetection = m_detector.detect(fr::ImageData{input, "current"}, size, size);
@@ -964,7 +960,7 @@ void TaskManager::runDetection() {
                        .arg(m_lastDetection.computationTimeMs, 0, 'f', 2)
                        .arg(size);
     if (m_lastDetection.usedFallback) {
-        info += " No face found, so the whole image is used.";
+        info += " No face box in this image. The whole image is used.";
     }
     m_detectionInfo->setText(info);
     log(info);
@@ -981,16 +977,28 @@ void TaskManager::recognizeCurrentImage() {
         return;
     }
 
-    if (m_lastDetection.faceRois.empty()) runDetection();
-    if (m_lastDetection.faceRois.empty()) return;
-
     const fr::EigenModel& model = m_recognizer.model();
     const double limit = m_report.metrics.threshold;
     QStringList lines;
     std::vector<std::string> labels;
+    std::vector<fr::GrayImage> inputs;
+    QString framing;
 
-    for (size_t i = 0; i < m_lastDetection.faceRois.size(); ++i) {
-        const fr::RecognitionResult result = m_recognizer.recognize(m_lastDetection.faceRois[i]);
+    if (model.usedDetection) {
+        // The model learned detected face crops, so the query must be a crop too.
+        if (m_lastDetection.faceRois.empty()) runDetection();
+        if (m_lastDetection.faceRois.empty()) return;
+        inputs = m_lastDetection.faceRois;
+        framing = "a detected face";
+    } else {
+        // The model learned whole frames. Cropping the face here would change the
+        // framing and break the match, so the whole image is used.
+        inputs.push_back(fr::toGray(m_currentImage));
+        framing = "the whole image";
+    }
+
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        const fr::RecognitionResult result = m_recognizer.recognize(inputs[i]);
         QString name = labelName(result.predictedLabel);
         if (limit > 0.0 && result.minDistance > limit) name = "unknown";
         const QString line = QString("Face %1: %2  (distance %3)")
@@ -1002,13 +1010,24 @@ void TaskManager::recognizeCurrentImage() {
     }
 
     m_currentDetectionCanvas =
-        fr::FaceDetector::drawDetections(m_currentImage, m_lastDetection, labels);
+        fr::FaceDetector::drawDetections(m_currentImage, m_lastDetection);
+    for (size_t i = 0; i < labels.size(); ++i) {
+        int x = 12;
+        int y = 12;
+        if (i < m_lastDetection.faceBoxes.size()) {
+            x = m_lastDetection.faceBoxes[i].x + 2;
+            y = std::max(0, m_lastDetection.faceBoxes[i].y - 18);
+        }
+        fr::drawText(m_currentDetectionCanvas, x + 1, y + 1, labels[i], 15, 23, 42, 2);
+        fr::drawText(m_currentDetectionCanvas, x, y, labels[i], 74, 222, 128, 2);
+    }
     showImage(m_detectionView, m_currentDetectionCanvas, 640);
     m_recognitionResult->setText(
-        QString("Model: %1 components, %2 x %3 px.\n%4")
+        QString("Model: %1 components, %2 x %3 px. Matched using %4.\n%5")
             .arg(model.numComponents)
             .arg(model.width)
             .arg(model.height)
+            .arg(framing)
             .arg(lines.join("\n")));
     for (const QString& line : lines) log(line);
 }
@@ -1019,20 +1038,49 @@ void TaskManager::trainPca() {
         return;
     }
 
+    // Match the evaluation: when test images are face-detected, the training
+    // images must be detected, cropped and resized exactly the same way.
+    fr::FaceDetector* detector = nullptr;
+    if (m_detectTrainingFaces->isChecked()) {
+        if (!m_detector.isReady()) {
+            std::string cascadeError;
+            if (!m_detector.loadCascade(fr::FaceDetector::defaultCascadePath(),
+                                        cascadeError)) {
+                QMessageBox::warning(this, "PCA", toQString(cascadeError));
+                return;
+            }
+        }
+        detector = &m_detector;
+    }
+
+    // Detection on every training image takes a moment, so show progress and
+    // keep the window painted while it runs.
+    statusBar()->showMessage("Training PCA...");
+    QApplication::setOverrideCursor(Qt::WaitCursor);
     std::string error;
-    if (!m_recognizer.train(m_dataset, m_componentCount->value(), error,
-                            [this](const std::string& text) { log(toQString(text)); })) {
+    const bool trained = m_recognizer.train(
+        m_dataset, m_componentCount->value(), error,
+        [this](const std::string& text) {
+            log(toQString(text));
+            QApplication::processEvents();
+        },
+        detector);
+    QApplication::restoreOverrideCursor();
+    if (!trained) {
         QMessageBox::warning(this, "PCA", toQString(error));
         return;
     }
 
     const fr::EigenModel& model = m_recognizer.model();
-    m_pcaInfo->setText(QString("K = %1  \u00b7  %2 % variance kept")
+    m_pcaInfo->setText(QString("K = %1  \u00b7  %2 % variance kept  \u00b7  %3")
                            .arg(model.numComponents)
-                           .arg(model.varianceKept * 100.0, 0, 'f', 1));
+                           .arg(model.varianceKept * 100.0, 0, 'f', 1)
+                           .arg(model.usedDetection ? "detected faces"
+                                                    : "full frames"));
 
     showImage(m_meanFaceView,
-              fr::EigenfaceRecognizer::toDisplayImage(model.meanFace, model.width, model.height),
+              fr::toRgb(fr::EigenfaceRecognizer::toDisplayImage(model.meanFace, model.width,
+                                                                model.height)),
               220);
     refreshEigenfaceGrid();
     m_nav->setCurrentRow(1);
@@ -1043,7 +1091,7 @@ void TaskManager::refreshEigenfaceGrid() {
     const fr::EigenModel& model = m_recognizer.model();
     if (!model.valid) return;
 
-    const int count = std::min(10, model.eigenfaces.rows);
+    const int count = std::min(10, model.numComponents);
     const int columns = 4;
     for (int i = 0; i < count; ++i) {
         auto* cell = new QFrame();
@@ -1055,9 +1103,11 @@ void TaskManager::refreshEigenfaceGrid() {
 
         auto* view = new QLabel(cell);
         view->setAlignment(Qt::AlignCenter);
-        const cv::Mat display = fr::EigenfaceRecognizer::toDisplayImage(
-            model.eigenfaces.row(i), model.width, model.height);
-        const QPixmap pixmap = matToPixmap(display);
+        const size_t pixels = static_cast<size_t>(model.width) * model.height;
+        const float* source = model.eigenface(i);
+        const std::vector<float> row(source, source + pixels);
+        const QPixmap pixmap = grayToPixmap(
+            fr::EigenfaceRecognizer::toDisplayImage(row, model.width, model.height));
         view->setPixmap(pixmap.scaled(112, 112, Qt::KeepAspectRatio,
                                       Qt::SmoothTransformation));
 
@@ -1088,8 +1138,10 @@ void TaskManager::runEvaluation() {
     options.useDetection = m_useDetectionInEval->isChecked();
 
     m_report = fr::PerformanceEvaluator::evaluate(
-        m_dataset, m_recognizer, &m_detector, options,
-        [this](const std::string& text) { log(toQString(text)); });
+        m_dataset, m_recognizer, &m_detector, options, [this](const std::string& text) {
+            log(toQString(text));
+            QApplication::processEvents();
+        });
 
     QApplication::restoreOverrideCursor();
     statusBar()->showMessage("Evaluation done.", 5000);

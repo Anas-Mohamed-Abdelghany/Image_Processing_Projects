@@ -72,15 +72,21 @@ EvaluationReport PerformanceEvaluator::evaluate(const FaceDataset& dataset,
 
     double detectionMsSum = 0.0;
     int detectionCount = 0;
+    int detectionMisses = 0;
     double recognitionMsSum = 0.0;
 
     for (size_t i = 0; i < dataset.testImages.size(); ++i) {
-        cv::Mat face = dataset.testImages[i];
+        GrayImage face = dataset.testImages[i];
         if (options.useDetection && detector != nullptr && detector->isReady()) {
-            DetectionResult detection = detector->detect(ImageData{face, dataset.testPaths[i]},
-                                                         model.width, model.height);
+            // Detect on the original file, exactly like training does.
+            const Image source =
+                DatasetLoader::loadOriginal(dataset.testPaths[i], face);
+            DetectionResult detection =
+                detector->detect(ImageData{source, dataset.testPaths[i]},
+                                 model.width, model.height);
             detectionMsSum += detection.computationTimeMs;
             ++detectionCount;
+            if (detection.usedFallback) ++detectionMisses;
             if (!detection.faceRois.empty()) face = detection.faceRois.front();
         }
 
@@ -99,6 +105,10 @@ EvaluationReport PerformanceEvaluator::evaluate(const FaceDataset& dataset,
         report.predictedLabels.push_back(sample.predicted);
         report.scores.push_back(sample.score);
         report.testFaces.push_back(face);
+
+        if (log && (i % 100 == 0))
+            log("Matching test images: " + std::to_string(i + 1) + "/" +
+                std::to_string(dataset.testImages.size()));
     }
 
     EvaluationMetrics& metrics = report.metrics;
@@ -227,6 +237,30 @@ EvaluationReport PerformanceEvaluator::evaluate(const FaceDataset& dataset,
     metrics.eerThreshold = eerThreshold;
 
     if (log) {
+        // Framing and split problems make the numbers meaningless, so say so.
+        if (options.useDetection && !model.usedDetection)
+            log("WARNING: test images are cropped to detected faces but PCA was trained "
+                "on full frames. Enable face detection on the Eigenfaces page and "
+                "retrain so both stages share the same framing.");
+        if (!options.useDetection && model.usedDetection)
+            log("WARNING: PCA was trained on detected face crops but this evaluation "
+                "matches full frames. Enable detection on both stages and retrain.");
+        if (metrics.impostorCount == 0)
+            log("WARNING: the test set contains no impostor (unknown) subjects, so FP "
+                "and TN are always 0 and the ROC curve degenerates into a line. Raise "
+                "'Impostor subjects' on the Dataset page and reload.");
+        if (metrics.genuineCount == 0)
+            log("WARNING: the test set contains no genuine samples; accuracy, EER and "
+                "the ROC curve are not meaningful.");
+        if (detectionCount > 0) {
+            std::ostringstream detect;
+            detect << "Face detection: "
+                   << (detectionCount - detectionMisses) << "/" << detectionCount
+                   << " test images produced a face box, " << detectionMisses
+                   << " fell back to the whole frame.";
+            log(detect.str());
+        }
+
         std::ostringstream os;
         os << "Evaluation: " << metrics.testCount << " test images ("
            << metrics.genuineCount << " genuine, " << metrics.impostorCount
