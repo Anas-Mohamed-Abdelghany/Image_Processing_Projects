@@ -211,7 +211,12 @@ bool DatasetLoader::load(const std::string& rootPath,
     for (int i = 0; i < knownCount; ++i) out.labelNames.push_back(subjects[i].name);
 
     std::mt19937 rng(config.seed);
-
+        FaceDetector detector;
+    std::string cascadeError;
+    if (!detector.loadCascade(FaceDetector::defaultCascadePath(), cascadeError)) {
+        error = cascadeError;
+        return false;
+    }
     for (int s = 0; s < static_cast<int>(subjects.size()); ++s) {
         const SubjectFolder& subject = subjects[s];
         std::vector<size_t> indices(subject.images.size());
@@ -233,8 +238,14 @@ bool DatasetLoader::load(const std::string& rootPath,
                 if (log) log("Skip unreadable image: " + file.string());
                 continue;
             }
-            cv::Mat prepared = preprocess(raw, config.width, config.height,
-                                          config.equalizeHistogram);
+                       DetectionResult det = detector.detect(ImageData{raw, file.string()},
+                                                  config.width, config.height);
+            if (det.faceBoxes.empty()) {
+                if (log) log("No face found, skipped: " + file.string());
+                continue;
+            }
+            cv::Mat prepared = preprocess(raw(det.faceBoxes.front()), config.width,
+                                          config.height, config.equalizeHistogram);
             if (prepared.empty()) {
                 if (log) log("Skip unsupported image: " + file.string());
                 continue;

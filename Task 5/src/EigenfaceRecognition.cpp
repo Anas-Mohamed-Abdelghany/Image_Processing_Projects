@@ -119,8 +119,8 @@ bool EigenfaceRecognizer::train(const FaceDataset& dataset, int numComponents,
     double keptVariance = 0.0;
     for (int i = 0; i < singular.rows; ++i) {
         const double value = singular.at<float>(i, 0);
-        totalVariance += value * value;
-        if (i < K) keptVariance += value * value;
+        totalVariance += value;
+        if (i < K) keptVariance += value;
     }
 
     m_model.meanFace = meanFace;
