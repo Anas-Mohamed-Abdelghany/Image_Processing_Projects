@@ -1,8 +1,5 @@
 #include "FaceRecognitionLogic.h"
 
-#include <opencv2/imgcodecs.hpp>
-#include <opencv2/imgproc.hpp>
-
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -126,8 +123,7 @@ std::vector<SubjectFolder> scanSubjects(const fs::path& root, std::string& error
             grouped[index].images.push_back(f);
         }
         subjects = std::move(grouped);
-        if (!subjects.empty())
-            error.clear(); // flat layout is acceptable
+        if (!subjects.empty()) error.clear(); // flat layout is acceptable
     }
 
     std::sort(subjects.begin(), subjects.end(),
@@ -139,34 +135,19 @@ std::vector<SubjectFolder> scanSubjects(const fs::path& root, std::string& error
 
 } // namespace
 
-cv::Mat DatasetLoader::preprocess(const cv::Mat& src, int width, int height, bool equalize) {
-    if (src.empty() || width <= 0 || height <= 0) return cv::Mat();
-
-    cv::Mat gray;
-    if (src.channels() == 1) {
-        gray = src;
-    } else if (src.channels() == 3) {
-        cv::cvtColor(src, gray, cv::COLOR_BGR2GRAY);
-    } else if (src.channels() == 4) {
-        cv::cvtColor(src, gray, cv::COLOR_BGRA2GRAY);
-    } else {
-        return cv::Mat();
-    }
-    if (gray.depth() != CV_8U) {
-        cv::Mat tmp;
-        double maxValue = 0.0;
-        cv::minMaxLoc(gray.reshape(1), nullptr, &maxValue);
-        gray.convertTo(tmp, CV_8U, maxValue > 255.0 ? 255.0 / maxValue : 1.0);
-        gray = tmp;
-    }
-
-    cv::Mat resized;
-    const bool shrink = gray.cols > width || gray.rows > height;
-    cv::resize(gray, resized, cv::Size(width, height), 0.0, 0.0,
-               shrink ? cv::INTER_AREA : cv::INTER_LINEAR);
-
-    if (equalize) cv::equalizeHist(resized, resized);
+GrayImage DatasetLoader::preprocess(const GrayImage& src, int width, int height, bool equalize) {
+    if (src.empty() || width <= 0 || height <= 0) return GrayImage();
+    GrayImage resized = resizeGray(src, width, height);
+    if (equalize) equalizeHistogram(resized);
     return resized;
+}
+
+Image DatasetLoader::loadOriginal(const std::string& path, const GrayImage& fallback) {
+    if (!path.empty()) {
+        Image raw = loadImage(path);
+        if (!raw.empty()) return raw;
+    }
+    return toRgb(fallback);
 }
 
 bool DatasetLoader::load(const std::string& rootPath,
@@ -181,8 +162,8 @@ bool DatasetLoader::load(const std::string& rootPath,
         error = "Image size must be at least 16 x 16.";
         return false;
     }
-    if (config.trainPerSubject < 1) {
-        error = "Train images per subject must be at least 1.";
+    if (config.trainPercent < 1 || config.trainPercent > 99) {
+        error = "Training share must be between 1 % and 99 % of each subject.";
         return false;
     }
 
@@ -221,20 +202,27 @@ bool DatasetLoader::load(const std::string& rootPath,
         const bool isImpostor = (s >= knownCount);
         size_t trainCount = 0;
         if (!isImpostor) {
-            trainCount = std::min<size_t>(static_cast<size_t>(config.trainPerSubject),
-                                          indices.size() > 1 ? indices.size() - 1 : 0);
+            const size_t total = indices.size();
+            if (total <= 1) {
+                trainCount = total;
+            } else {
+                // Round the requested share up to at least one image and keep
+                // at least one image of every subject for the test set.
+                const double share = static_cast<double>(config.trainPercent) / 100.0;
+                trainCount = static_cast<size_t>(std::lround(static_cast<double>(total) * share));
+                trainCount = std::max<size_t>(1, std::min(trainCount, total - 1));
+            }
         }
-        if (!isImpostor && trainCount == 0 && indices.size() == 1) trainCount = 1;
 
         for (size_t k = 0; k < indices.size(); ++k) {
             const fs::path& file = subject.images[indices[k]];
-            cv::Mat raw = cv::imread(file.string(), cv::IMREAD_COLOR);
+            const Image raw = loadImage(file.string());
             if (raw.empty()) {
                 if (log) log("Skip unreadable image: " + file.string());
                 continue;
             }
-            cv::Mat prepared = preprocess(raw, config.width, config.height,
-                                          config.equalizeHistogram);
+            const GrayImage prepared =
+                preprocess(toGray(raw), config.width, config.height, config.equalizeHistogram);
             if (prepared.empty()) {
                 if (log) log("Skip unsupported image: " + file.string());
                 continue;
@@ -253,13 +241,18 @@ bool DatasetLoader::load(const std::string& rootPath,
     }
 
     if (out.trainImages.empty()) {
-        error = "No training images were loaded. Lower 'train per subject' or check the images.";
+        error = "No training images were loaded. Lower the training share or check the images.";
         return false;
     }
     if (out.testImages.empty()) {
         error = "No test images were loaded. Add more images per subject.";
         return false;
     }
+
+    if (impostors == 0 && log)
+        log("Warning: no impostor subjects selected, so every test image belongs to a "
+            "known subject. FP and TN stay 0 and the ROC curve becomes a straight "
+            "line - raise 'Impostor subjects'.");
 
     if (log) {
         std::ostringstream os;

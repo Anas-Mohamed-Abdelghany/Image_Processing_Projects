@@ -1,6 +1,6 @@
 #pragma once
 
-#include <opencv2/core.hpp>
+#include "ImageOps.h"
 
 #include <string>
 #include <vector>
@@ -9,15 +9,15 @@ namespace fr {
 
 // One raw input image (color or grayscale) with a name for display / logging.
 struct ImageData {
-    cv::Mat image;
+    Image image;
     std::string name;
 };
 
-// Person 1 output: the split, preprocessed face dataset.
+// Stage 1 output: the split, preprocessed face dataset.
 struct FaceDataset {
-    std::vector<cv::Mat> trainImages;   // grayscale, fixed size
+    std::vector<GrayImage> trainImages; // grayscale, fixed size
     std::vector<int> trainLabels;       // index into labelNames
-    std::vector<cv::Mat> testImages;
+    std::vector<GrayImage> testImages;
     std::vector<int> testLabels;        // -1 means "not a known subject" (impostor)
     std::vector<std::string> labelNames;
     std::vector<std::string> trainPaths;
@@ -31,26 +31,34 @@ struct FaceDataset {
     bool empty() const { return trainImages.empty() || testImages.empty(); }
 };
 
-// Person 2 output.
+// Stage 2 output.
 struct DetectionResult {
-    std::vector<cv::Rect> faceBoxes;   // in coordinates of the input image
-    std::vector<cv::Mat> faceRois;     // cropped, resized to the target size
+    std::vector<Rect> faceBoxes;    // in coordinates of the input image
+    std::vector<GrayImage> faceRois; // cropped, resized to the target size
     double computationTimeMs = 0.0;
-    bool usedFallback = false;         // true when no face was found and the whole image was used
+    bool usedFallback = false;      // true when no face was found and the whole image was used
 };
 
-// Person 3 output: the trained PCA subspace.
+// Stage 3 output: the trained PCA subspace.
 struct EigenModel {
-    cv::Mat meanFace;      // 1 x P, CV_32F
-    cv::Mat eigenfaces;    // K x P, CV_32F (rows are orthonormal)
-    cv::Mat trainWeights;  // N x K, CV_32F (gallery)
+    std::vector<float> meanFace;     // P values
+    std::vector<float> eigenfaces;   // K rows of P values (rows are orthonormal)
+    std::vector<float> trainWeights; // N rows of K values (gallery)
     std::vector<int> trainLabels;
-    std::vector<double> eigenvalues;
+    std::vector<double> eigenvalues; // descending
     int numComponents = 0;
     int width = 0;
     int height = 0;
     double varianceKept = 0.0;
+    bool usedDetection = false; // true when training images were face-detected first
     bool valid = false;
+
+    const float* eigenface(int k) const {
+        return eigenfaces.data() + static_cast<size_t>(k) * width * height;
+    }
+    const float* weight(int i) const {
+        return trainWeights.data() + static_cast<size_t>(i) * numComponents;
+    }
 };
 
 enum class DistanceMetric {
@@ -73,11 +81,11 @@ struct RocPoint {
     double fpr = 0.0; // 1 - specificity
 };
 
-// Person 4 output.
+// Stage 4 output.
 struct EvaluationMetrics {
     int testCount = 0;
-    int genuineCount = 0;   // test images of known subjects
-    int impostorCount = 0;  // test images of held-out subjects
+    int genuineCount = 0;  // test images of known subjects
+    int impostorCount = 0; // test images of held-out subjects
     int tp = 0;
     int fp = 0;
     int tn = 0;
@@ -103,14 +111,14 @@ struct EvaluationReport {
     std::vector<int> trueLabels;
     std::vector<int> predictedLabels;
     std::vector<double> scores; // min distance per test image (lower = closer)
-    std::vector<cv::Mat> testFaces;
+    std::vector<GrayImage> testFaces;
 };
 
-// Person 1 configuration.
+// Stage 1 configuration.
 struct DatasetConfig {
     int width = 100;
     int height = 100;
-    int trainPerSubject = 5;
+    int trainPercent = 35; // share of each subject's images used for training
     int impostorSubjects = 0;
     bool equalizeHistogram = true;
     unsigned int seed = 42u;

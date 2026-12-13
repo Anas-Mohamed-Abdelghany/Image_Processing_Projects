@@ -6,8 +6,6 @@
 #include <QMainWindow>
 #include <QWidget>
 
-#include <opencv2/core.hpp>
-
 #include <vector>
 
 class QCheckBox;
@@ -63,7 +61,7 @@ private:
     QWidget* createEvaluationPage();
 
     void log(const QString& message);
-    void showImage(QLabel* label, const cv::Mat& image, int maxSide = 420);
+    void showImage(QLabel* label, const fr::Image& image, int maxSide = 420);
     void clearLayout(QLayout* layout);
     void refreshDatasetPreview();
     void refreshEigenfaceGrid();
@@ -77,8 +75,8 @@ private:
     fr::EigenfaceRecognizer m_recognizer;
     fr::EvaluationReport m_report;
     fr::DetectionResult m_lastDetection;
-    cv::Mat m_currentImage;
-    cv::Mat m_currentDetectionCanvas;
+    fr::Image m_currentImage;
+    fr::Image m_currentDetectionCanvas;
 
     // Widgets
     QListWidget* m_nav = nullptr;
@@ -86,7 +84,7 @@ private:
     QPlainTextEdit* m_log = nullptr;
 
     QLineEdit* m_datasetPath = nullptr;
-    QSpinBox* m_trainPerSubject = nullptr;
+    QSpinBox* m_trainPercent = nullptr;
     QSpinBox* m_impostors = nullptr;
     QSpinBox* m_imageSize = nullptr;
     QComboBox* m_datasetLayoutMode = nullptr;
@@ -103,6 +101,7 @@ private:
     QLabel* m_meanFaceView = nullptr;
     QGridLayout* m_eigenGrid = nullptr;
 
+    QCheckBox* m_detectTrainingFaces = nullptr;
     QCheckBox* m_useDetectionInEval = nullptr;
     QLabel* m_metricsDetail = nullptr;
     RocPlotWidget* m_rocPlot = nullptr;

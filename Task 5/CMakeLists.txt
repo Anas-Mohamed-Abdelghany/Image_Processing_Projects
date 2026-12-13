@@ -6,30 +6,34 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
+# Qt is used for the window, widgets and image file decoding only.
+# Every image operation, the face detector and the PCA code are written in
+# this project (no OpenCV).
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
-find_package(OpenCV REQUIRED)
 
-# OpenCV 5 moved the Haar cascade classifier to the xobjdetect module.
 find_file(HAAR_CASCADE_PATH
     NAMES haarcascade_frontalface_default.xml
     PATHS
-        "${OpenCV_INSTALL_PATH}/share/opencv5/haarcascades"
+        "${CMAKE_SOURCE_DIR}/assets"
         "$ENV{MSYSTEM_PREFIX}/share/opencv5/haarcascades"
+        "$ENV{MSYSTEM_PREFIX}/share/opencv4/haarcascades"
         "/usr/share/opencv5/haarcascades"
-        "/usr/local/share/opencv5/haarcascades"
         "/usr/share/opencv4/haarcascades"
+        "/usr/local/share/opencv4/haarcascades"
     NO_DEFAULT_PATH)
 
 if(NOT HAAR_CASCADE_PATH)
     message(WARNING "haarcascade_frontalface_default.xml not found. "
-                    "Set the cascade path in the detector or the OPENCV_CASCADE_FILE variable.")
+                    "Put it in assets/ or set the OPENCV_CASCADE_FILE variable.")
 endif()
 
 add_executable(FaceRecognition
     main.cpp
     include/DataStructures.h
+    include/ImageOps.h
     include/FaceRecognitionLogic.h
     include/TaskManager.h
+    src/ImageOps.cpp
     src/TaskManager.cpp
     src/DatasetLoader.cpp
     src/FaceDetection.cpp
@@ -37,8 +41,8 @@ add_executable(FaceRecognition
     src/PerformanceEvaluation.cpp
 )
 
-target_include_directories(FaceRecognition PRIVATE include ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(FaceRecognition PRIVATE Qt6::Widgets ${OpenCV_LIBS})
+target_include_directories(FaceRecognition PRIVATE include)
+target_link_libraries(FaceRecognition PRIVATE Qt6::Widgets)
 
 if(HAAR_CASCADE_PATH)
     target_compile_definitions(FaceRecognition PRIVATE

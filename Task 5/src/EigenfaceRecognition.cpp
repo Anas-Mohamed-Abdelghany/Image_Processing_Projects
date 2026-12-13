@@ -1,60 +1,136 @@
 #include "FaceRecognitionLogic.h"
 
-#include <opencv2/core.hpp>
-#include <opencv2/imgproc.hpp>
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <sstream>
 
 namespace fr {
 namespace {
 
-double sampleDistance(const cv::Mat& query, const cv::Mat& gallery,
+double sampleDistance(const float* query, const float* gallery, int count,
                       DistanceMetric metric, const std::vector<double>& eigenvalues) {
     switch (metric) {
     case DistanceMetric::Cosine: {
-        const double dot = query.dot(gallery);
-        const double nq = cv::norm(query);
-        const double ng = cv::norm(gallery);
-        if (nq < 1e-12 || ng < 1e-12) return 1.0;
-        return 1.0 - dot / (nq * ng);
+        double dot = 0.0;
+        double normQuery = 0.0;
+        double normGallery = 0.0;
+        for (int k = 0; k < count; ++k) {
+            dot += static_cast<double>(query[k]) * gallery[k];
+            normQuery += static_cast<double>(query[k]) * query[k];
+            normGallery += static_cast<double>(gallery[k]) * gallery[k];
+        }
+        if (normQuery < 1e-12 || normGallery < 1e-12) return 1.0;
+        return 1.0 - dot / std::sqrt(normQuery * normGallery);
     }
     case DistanceMetric::Mahalanobis: {
         double sum = 0.0;
-        for (int k = 0; k < query.cols; ++k) {
-            const double lambda = (k < static_cast<int>(eigenvalues.size()) &&
-                                   eigenvalues[static_cast<size_t>(k)] > 1e-9)
-                                      ? eigenvalues[static_cast<size_t>(k)]
-                                      : 1e-9;
-            const double d = query.at<float>(0, k) - gallery.at<float>(0, k);
-            sum += d * d / lambda;
+        for (int k = 0; k < count; ++k) {
+            const double lambda =
+                k < static_cast<int>(eigenvalues.size()) && eigenvalues[k] > 1e-9
+                    ? eigenvalues[k]
+                    : 1e-9;
+            const double diff = static_cast<double>(query[k]) - gallery[k];
+            sum += diff * diff / lambda;
         }
         return std::sqrt(sum);
     }
     case DistanceMetric::Euclidean:
     default: {
         double sum = 0.0;
-        for (int k = 0; k < query.cols; ++k) {
-            const double d = query.at<float>(0, k) - gallery.at<float>(0, k);
-            sum += d * d;
+        for (int k = 0; k < count; ++k) {
+            const double diff = static_cast<double>(query[k]) - gallery[k];
+            sum += diff * diff;
         }
         return std::sqrt(sum);
     }
     }
 }
 
+// Cyclic Jacobi method for a real symmetric matrix (row-major, n x n).
+// Fills values (descending) and vectors (column k is eigenvector k).
+void jacobiEigen(std::vector<double> matrix, int n, std::vector<double>& values,
+                 std::vector<double>& vectors) {
+    vectors.assign(static_cast<size_t>(n) * n, 0.0);
+    for (int i = 0; i < n; ++i) vectors[static_cast<size_t>(i) * n + i] = 1.0;
+
+    for (int sweep = 0; sweep < 100; ++sweep) {
+        double offDiagonal = 0.0;
+        for (int p = 0; p < n; ++p)
+            for (int q = p + 1; q < n; ++q) {
+                const double value = matrix[static_cast<size_t>(p) * n + q];
+                offDiagonal += value * value;
+            }
+        if (offDiagonal < 1e-20) break;
+
+        for (int p = 0; p < n - 1; ++p) {
+            for (int q = p + 1; q < n; ++q) {
+                const double apq = matrix[static_cast<size_t>(p) * n + q];
+                if (std::fabs(apq) < 1e-15) continue;
+                const double app = matrix[static_cast<size_t>(p) * n + p];
+                const double aqq = matrix[static_cast<size_t>(q) * n + q];
+                const double theta = (aqq - app) / (2.0 * apq);
+                const double sign = theta >= 0.0 ? 1.0 : -1.0;
+                const double t = sign / (std::fabs(theta) + std::sqrt(theta * theta + 1.0));
+                const double c = 1.0 / std::sqrt(t * t + 1.0);
+                const double s = t * c;
+
+                for (int k = 0; k < n; ++k) {
+                    const double akp = matrix[static_cast<size_t>(k) * n + p];
+                    const double akq = matrix[static_cast<size_t>(k) * n + q];
+                    matrix[static_cast<size_t>(k) * n + p] = c * akp - s * akq;
+                    matrix[static_cast<size_t>(k) * n + q] = s * akp + c * akq;
+                }
+                for (int k = 0; k < n; ++k) {
+                    const double apk = matrix[static_cast<size_t>(p) * n + k];
+                    const double aqk = matrix[static_cast<size_t>(q) * n + k];
+                    matrix[static_cast<size_t>(p) * n + k] = c * apk - s * aqk;
+                    matrix[static_cast<size_t>(q) * n + k] = s * apk + c * aqk;
+                }
+                matrix[static_cast<size_t>(p) * n + q] = 0.0;
+                matrix[static_cast<size_t>(q) * n + p] = 0.0;
+
+                for (int k = 0; k < n; ++k) {
+                    const double vkp = vectors[static_cast<size_t>(k) * n + p];
+                    const double vkq = vectors[static_cast<size_t>(k) * n + q];
+                    vectors[static_cast<size_t>(k) * n + p] = c * vkp - s * vkq;
+                    vectors[static_cast<size_t>(k) * n + q] = s * vkp + c * vkq;
+                }
+            }
+        }
+    }
+
+    std::vector<int> order(static_cast<size_t>(n));
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&matrix, n](int a, int b) {
+        return matrix[static_cast<size_t>(a) * n + a] >
+               matrix[static_cast<size_t>(b) * n + b];
+    });
+
+    values.resize(static_cast<size_t>(n));
+    std::vector<double> sortedVectors(static_cast<size_t>(n) * n, 0.0);
+    for (int k = 0; k < n; ++k) {
+        const int source = order[static_cast<size_t>(k)];
+        values[static_cast<size_t>(k)] = matrix[static_cast<size_t>(source) * n + source];
+        for (int i = 0; i < n; ++i)
+            sortedVectors[static_cast<size_t>(i) * n + k] =
+                vectors[static_cast<size_t>(i) * n + source];
+    }
+    vectors.swap(sortedVectors);
+}
+
 } // namespace
 
-cv::Mat EigenfaceRecognizer::preprocessForModel(const cv::Mat& face) const {
-    if (!m_model.valid) return cv::Mat();
+GrayImage EigenfaceRecognizer::preprocessForModel(const GrayImage& face) const {
+    if (!m_model.valid) return GrayImage();
     return DatasetLoader::preprocess(face, m_model.width, m_model.height, m_equalize);
 }
 
 bool EigenfaceRecognizer::train(const FaceDataset& dataset, int numComponents,
-                                std::string& error, const LogFn& log) {
+                                std::string& error, const LogFn& log,
+                                FaceDetector* detector) {
     error.clear();
     m_model = EigenModel();
 
@@ -72,80 +148,143 @@ bool EigenfaceRecognizer::train(const FaceDataset& dataset, int numComponents,
     const int height = dataset.height;
     const int pixels = width * height;
 
+    // Test-time detection only makes sense when training used the same step.
+    const bool useDetection = detector != nullptr && detector->isReady();
+    if (detector != nullptr && !useDetection && log)
+        log("Face detector is not ready: PCA trains on the full frames instead.");
+    int missedDetections = 0;
+
     // 1. Flatten every training face into a row vector (N x P).
-    cv::Mat X(n, pixels, CV_32F);
+    std::vector<float> data(static_cast<size_t>(n) * pixels, 0.0f);
     for (int i = 0; i < n; ++i) {
-        cv::Mat prepared = DatasetLoader::preprocess(dataset.trainImages[static_cast<size_t>(i)],
-                                                     width, height, m_equalize);
+        GrayImage sample = dataset.trainImages[static_cast<size_t>(i)];
+        if (useDetection) {
+            const std::string path = static_cast<size_t>(i) < dataset.trainPaths.size()
+                                         ? dataset.trainPaths[static_cast<size_t>(i)]
+                                         : std::string();
+            const Image source = DatasetLoader::loadOriginal(path, sample);
+            const DetectionResult detection =
+                detector->detect(ImageData{ source, path }, width, height);
+            if (detection.usedFallback) ++missedDetections;
+            if (!detection.faceRois.empty()) sample = detection.faceRois.front();
+            if (log && (i % 25 == 0))
+                log("Face detection on training images: " + std::to_string(i + 1) + "/" +
+                    std::to_string(n));
+        }
+        const GrayImage prepared = DatasetLoader::preprocess(sample, width, height, m_equalize);
         if (prepared.empty()) {
             error = "Could not preprocess a training image.";
             return false;
         }
-        cv::Mat vector;
-        prepared.reshape(1, 1).convertTo(vector, CV_32F);
-        vector.copyTo(X.row(i));
+        float* row = data.data() + static_cast<size_t>(i) * pixels;
+        for (int j = 0; j < pixels; ++j) row[j] = static_cast<float>(prepared.pixels[static_cast<size_t>(j)]);
     }
 
     // 2. Mean face.
-    cv::Mat meanFace = cv::Mat::zeros(1, pixels, CV_32F);
-    for (int i = 0; i < n; ++i) meanFace += X.row(i);
-    meanFace /= static_cast<float>(n);
+    std::vector<float> meanFace(static_cast<size_t>(pixels), 0.0f);
+    for (int i = 0; i < n; ++i) {
+        const float* row = data.data() + static_cast<size_t>(i) * pixels;
+        for (int j = 0; j < pixels; ++j) meanFace[static_cast<size_t>(j)] += row[j];
+    }
+    for (int j = 0; j < pixels; ++j) meanFace[static_cast<size_t>(j)] /= static_cast<float>(n);
 
-    // 3. A = X - mean, then C = A * A^T (N x N, small).
-    cv::Mat A = X.clone();
-    for (int i = 0; i < n; ++i) A.row(i) -= meanFace;
-    cv::Mat covariance = A * A.t();
-    covariance /= static_cast<float>(std::max(1, n - 1));
-
-    // Eigen decomposition of the symmetric matrix through SVD.
-    cv::SVD svd(covariance, cv::SVD::FULL_UV);
-    const cv::Mat& singular = svd.w; // N x 1, descending
-    const cv::Mat& U = svd.u;        // N x N; columns are eigenvectors
-
-    int K = std::max(1, std::min(numComponents, n - 1));
-    K = std::min(K, U.cols);
-
-    // 4. Eigenfaces in image space: U_k^T * A.
-    cv::Mat eigenfaces = U.colRange(0, K).t() * A; // K x P
-    for (int k = 0; k < K; ++k) {
-        const double len = cv::norm(eigenfaces.row(k));
-        if (len > 1e-9) eigenfaces.row(k) /= static_cast<float>(len);
+    // 3. A = X - mean, then the small covariance C = A * A^T / (N - 1).
+    for (int i = 0; i < n; ++i) {
+        float* row = data.data() + static_cast<size_t>(i) * pixels;
+        for (int j = 0; j < pixels; ++j) row[j] -= meanFace[static_cast<size_t>(j)];
     }
 
-    // 5. Gallery weights.
-    cv::Mat weights = A * eigenfaces.t(); // N x K
+    std::vector<double> gram(static_cast<size_t>(n) * n, 0.0);
+    const double divisor = static_cast<double>(std::max(1, n - 1));
+    for (int i = 0; i < n; ++i) {
+        const float* rowI = data.data() + static_cast<size_t>(i) * pixels;
+        for (int k = i; k < n; ++k) {
+            const float* rowK = data.data() + static_cast<size_t>(k) * pixels;
+            double dot = 0.0;
+            for (int j = 0; j < pixels; ++j) dot += static_cast<double>(rowI[j]) * rowK[j];
+            gram[static_cast<size_t>(i) * n + k] = dot / divisor;
+            gram[static_cast<size_t>(k) * n + i] = dot / divisor;
+        }
+    }
+
+    // 4. Eigenvalues / eigenvectors of the symmetric matrix (own Jacobi solver).
+    std::vector<double> eigenvalues;
+    std::vector<double> eigenvectors;
+    jacobiEigen(gram, n, eigenvalues, eigenvectors);
+
+    int maxComponents = 0;
+    for (int i = 0; i < n; ++i)
+        if (eigenvalues[static_cast<size_t>(i)] > 1e-12) ++maxComponents;
+    maxComponents = std::max(0, std::min(maxComponents, n - 1));
+
+    int K = std::max(1, std::min(numComponents, n - 1));
+    K = std::min(K, std::max(1, maxComponents));
+
+    // 5. Eigenfaces in image space: u_k^T * A, then normalize.
+    std::vector<float> eigenfaces(static_cast<size_t>(K) * pixels, 0.0f);
+    for (int k = 0; k < K; ++k) {
+        float* face = eigenfaces.data() + static_cast<size_t>(k) * pixels;
+        for (int i = 0; i < n; ++i) {
+            const double weight = eigenvectors[static_cast<size_t>(i) * n + k];
+            const float* row = data.data() + static_cast<size_t>(i) * pixels;
+            for (int j = 0; j < pixels; ++j) face[j] += static_cast<float>(weight * row[j]);
+        }
+        double length = 0.0;
+        for (int j = 0; j < pixels; ++j) length += static_cast<double>(face[j]) * face[j];
+        length = std::sqrt(length);
+        if (length > 1e-9) {
+            for (int j = 0; j < pixels; ++j) face[j] = static_cast<float>(face[j] / length);
+        }
+    }
+
+    // 6. Gallery weights: project every centered training face.
+    std::vector<float> weights(static_cast<size_t>(n) * K, 0.0f);
+    for (int i = 0; i < n; ++i) {
+        const float* row = data.data() + static_cast<size_t>(i) * pixels;
+        for (int k = 0; k < K; ++k) {
+            const float* face = eigenfaces.data() + static_cast<size_t>(k) * pixels;
+            double dot = 0.0;
+            for (int j = 0; j < pixels; ++j) dot += static_cast<double>(row[j]) * face[j];
+            weights[static_cast<size_t>(i) * K + k] = static_cast<float>(dot);
+        }
+    }
 
     double totalVariance = 0.0;
     double keptVariance = 0.0;
-    for (int i = 0; i < singular.rows; ++i) {
-        const double value = singular.at<float>(i, 0);
-        totalVariance += value * value;
-        if (i < K) keptVariance += value * value;
+    for (int i = 0; i < n; ++i) {
+        const double value = eigenvalues[static_cast<size_t>(i)];
+        if (value > 0.0) totalVariance += value;
+        if (i < K && value > 0.0) keptVariance += value;
     }
 
-    m_model.meanFace = meanFace;
-    m_model.eigenfaces = eigenfaces;
-    m_model.trainWeights = weights;
+    m_model.meanFace = std::move(meanFace);
+    m_model.eigenfaces = std::move(eigenfaces);
+    m_model.trainWeights = std::move(weights);
     m_model.trainLabels = dataset.trainLabels;
-    m_model.eigenvalues.clear();
-    for (int i = 0; i < singular.rows; ++i)
-        m_model.eigenvalues.push_back(singular.at<float>(i, 0));
+    m_model.eigenvalues = eigenvalues;
     m_model.numComponents = K;
     m_model.width = width;
     m_model.height = height;
     m_model.varianceKept = totalVariance > 0.0 ? keptVariance / totalVariance : 0.0;
+    m_model.usedDetection = useDetection;
     m_model.valid = true;
 
     if (log) {
         std::ostringstream os;
         os << "PCA trained: " << n << " samples, " << pixels << " pixels, K=" << K
            << ", variance kept=" << (m_model.varianceKept * 100.0) << "%";
+        if (useDetection) {
+            os << ", face detection on training images (" << (n - missedDetections) << "/" << n
+               << " detected)";
+        } else {
+            os << ", training on full frames";
+        }
         log(os.str());
     }
     return true;
 }
 
-RecognitionResult EigenfaceRecognizer::recognize(const cv::Mat& faceImage) const {
+RecognitionResult EigenfaceRecognizer::recognize(const GrayImage& faceImage) const {
     RecognitionResult result;
     const auto start = std::chrono::steady_clock::now();
     auto finish = [&result, &start]() {
@@ -154,29 +293,40 @@ RecognitionResult EigenfaceRecognizer::recognize(const cv::Mat& faceImage) const
             std::chrono::duration<double, std::milli>(end - start).count();
     };
 
-    if (!m_model.valid || faceImage.empty() || m_model.trainWeights.rows < 1) {
+    if (!m_model.valid || faceImage.empty() || m_model.trainWeights.empty()) {
         finish();
         return result;
     }
 
-    cv::Mat prepared = preprocessForModel(faceImage);
+    const GrayImage prepared = preprocessForModel(faceImage);
     if (prepared.empty()) {
         finish();
         return result;
     }
 
-    cv::Mat vector;
-    prepared.reshape(1, 1).convertTo(vector, CV_32F);
-    vector -= m_model.meanFace;
-    cv::Mat query = vector * m_model.eigenfaces.t(); // 1 x K
+    const int pixels = m_model.width * m_model.height;
+    const int K = m_model.numComponents;
+    std::vector<float> query(static_cast<size_t>(K), 0.0f);
+    for (int k = 0; k < K; ++k) {
+        const float* face = m_model.eigenface(k);
+        double dot = 0.0;
+        for (int j = 0; j < pixels; ++j) {
+            const double centered =
+                static_cast<double>(prepared.pixels[static_cast<size_t>(j)]) -
+                m_model.meanFace[static_cast<size_t>(j)];
+            dot += centered * face[j];
+        }
+        query[static_cast<size_t>(k)] = static_cast<float>(dot);
+    }
 
+    const int gallery = static_cast<int>(m_model.trainWeights.size() / K);
     double best = std::numeric_limits<double>::max();
     double second = std::numeric_limits<double>::max();
     int bestIndex = 0;
 
-    result.allDistances.reserve(static_cast<size_t>(m_model.trainWeights.rows));
-    for (int i = 0; i < m_model.trainWeights.rows; ++i) {
-        const double distance = sampleDistance(query, m_model.trainWeights.row(i),
+    result.allDistances.reserve(static_cast<size_t>(gallery));
+    for (int i = 0; i < gallery; ++i) {
+        const double distance = sampleDistance(query.data(), m_model.weight(i), K,
                                                m_metric, m_model.eigenvalues);
         result.allDistances.push_back(distance);
         if (distance < best) {
@@ -189,7 +339,7 @@ RecognitionResult EigenfaceRecognizer::recognize(const cv::Mat& faceImage) const
     }
 
     result.minDistance = best;
-    result.secondBestDistance = (second == std::numeric_limits<double>::max()) ? best : second;
+    result.secondBestDistance = second == std::numeric_limits<double>::max() ? best : second;
     result.predictedLabel = bestIndex < static_cast<int>(m_model.trainLabels.size())
                                 ? m_model.trainLabels[static_cast<size_t>(bestIndex)]
                                 : -1;
@@ -197,21 +347,29 @@ RecognitionResult EigenfaceRecognizer::recognize(const cv::Mat& faceImage) const
     return result;
 }
 
-cv::Mat EigenfaceRecognizer::toDisplayImage(const cv::Mat& vector, int width, int height) {
-    if (vector.empty() || width <= 0 || height <= 0) return cv::Mat();
-    cv::Mat row = vector.reshape(1, 1).clone();
-    row.convertTo(row, CV_32F);
+GrayImage EigenfaceRecognizer::toDisplayImage(const std::vector<float>& vector, int width,
+                                              int height) {
+    GrayImage display;
+    if (vector.size() < static_cast<size_t>(width) * height || width <= 0 || height <= 0)
+        return display;
 
-    double minValue = 0.0;
-    double maxValue = 0.0;
-    cv::minMaxLoc(row, &minValue, &maxValue);
-    cv::Mat display;
-    if (maxValue - minValue < 1e-9) {
-        display = cv::Mat::zeros(height, width, CV_8U);
-    } else {
-        row.convertTo(display, CV_8U, 255.0 / (maxValue - minValue), -minValue * 255.0 / (maxValue - minValue));
+    float minValue = vector[0];
+    float maxValue = vector[0];
+    for (int i = 0; i < width * height; ++i) {
+        minValue = std::min(minValue, vector[static_cast<size_t>(i)]);
+        maxValue = std::max(maxValue, vector[static_cast<size_t>(i)]);
     }
-    return display.reshape(1, height);
+
+    display.width = width;
+    display.height = height;
+    display.pixels.resize(static_cast<size_t>(width) * height);
+    const float span = maxValue - minValue;
+    for (int i = 0; i < width * height; ++i) {
+        const float value = span < 1e-9f ? 0.0f : (vector[static_cast<size_t>(i)] - minValue) / span;
+        display.pixels[static_cast<size_t>(i)] =
+            static_cast<unsigned char>(std::max(0.0f, std::min(255.0f, value * 255.0f + 0.5f)));
+    }
+    return display;
 }
 
 } // namespace fr
