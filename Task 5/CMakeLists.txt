@@ -7,9 +7,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
 # Qt is used for the window, widgets and image file decoding only.
-# Every image operation, the face detector and the PCA code are written in
-# this project (no OpenCV).
+# Image operations and PCA are written in this project. OpenCV is used only
+# for the Haar cascade face detector.
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
+# CascadeClassifier is in objdetect (OpenCV 4) or xobjdetect (OpenCV 5).
+find_package(OpenCV REQUIRED COMPONENTS core OPTIONAL_COMPONENTS objdetect xobjdetect)
 
 find_file(HAAR_CASCADE_PATH
     NAMES haarcascade_frontalface_default.xml
@@ -41,8 +43,8 @@ add_executable(FaceRecognition
     src/PerformanceEvaluation.cpp
 )
 
-target_include_directories(FaceRecognition PRIVATE include)
-target_link_libraries(FaceRecognition PRIVATE Qt6::Widgets)
+target_include_directories(FaceRecognition PRIVATE include ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(FaceRecognition PRIVATE Qt6::Widgets ${OpenCV_LIBS})
 
 if(HAAR_CASCADE_PATH)
     target_compile_definitions(FaceRecognition PRIVATE
