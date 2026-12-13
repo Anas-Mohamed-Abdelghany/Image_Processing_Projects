@@ -232,8 +232,9 @@ bool DatasetLoader::load(const std::string& rootPath,
                 if (log) log("No face found, skipped: " + file.string());
                 continue;
             }
-            cv::Mat prepared = preprocess(raw(det.faceBoxes.front()), config.width,
-                                          config.height, config.equalizeHistogram);
+            const GrayImage prepared =
+                preprocess(toGray(raw(det.faceBoxes.front())), config.width, config.height,
+                           config.equalizeHistogram);
             if (prepared.empty()) {
                 if (log) log("Skip unsupported image: " + file.string());
                 continue;
