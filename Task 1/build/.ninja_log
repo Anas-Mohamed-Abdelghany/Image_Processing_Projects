@@ -35,3 +35,11 @@
 19	520	8140529347511420	F:/projects/Image_Processing_Projects/Task 1/build/CV_Assignment_autogen/mocs_compilation.cpp	a42e163ee2666820
 521	5005	8140529352559643	CMakeFiles/CV_Assignment.dir/src/ui/MainWindow.cpp.obj	dead7cfe46d7d2f3
 5005	5862	8140529397394785	CV_Assignment.exe	72e2d614bba638a1
+223	779	8188987130235750	CV_Assignment_autogen/timestamp	a42e163ee2666820
+223	779	8188987130235750	CV_Assignment_autogen/mocs_compilation.cpp	a42e163ee2666820
+223	779	8188987130235750	F:/projects/Image_Processing_Projects/Task 1/build/CV_Assignment_autogen/timestamp	a42e163ee2666820
+223	779	8188987130235750	F:/projects/Image_Processing_Projects/Task 1/build/CV_Assignment_autogen/mocs_compilation.cpp	a42e163ee2666820
+798	4327	8188987135983695	CMakeFiles/CV_Assignment.dir/src/services/Task3_EdgeDetectionService.cpp.obj	55d0ef7fbf4b1e2
+1011	4702	8188987138118586	CMakeFiles/CV_Assignment.dir/src/services/Task5_EqualizationService.cpp.obj	df837fbb70fa6549
+942	5200	8188987137432304	CMakeFiles/CV_Assignment.dir/src/services/Task4_HistogramService.cpp.obj	6ce2e799ed6ca37e
+5200	8465	8188987179983282	CV_Assignment.exe	72e2d614bba638a1
