@@ -197,7 +197,6 @@ EvaluationReport PerformanceEvaluator::evaluate(const FaceDataset& dataset,
     }
 
     // Close the curve for a correct area under the ROC curve.
-    roc.push_back({maxScore + span * 0.001, 1.0, 1.0});
     report.rocCurve = roc;
 
     // Use the "best accuracy" point as the operating threshold.
