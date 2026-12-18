@@ -290,6 +290,5 @@ wrapper folder → flat label-prefixed files) and sorts subjects **naturally**
 
 Released under the [MIT License](LICENSE).
 
-Task 1 was developed for academic purposes by **Team 5** —
-*Systems & Biomedical Engineering Department, Cairo University* —
-and ships an IEEE-style report (`Task 1/report.pdf`).
+**Team 5** —
+*Systems & Biomedical Engineering Department, Cairo University*
